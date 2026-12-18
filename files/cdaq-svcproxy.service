@@ -1,0 +1,17 @@
+[Unit]
+Description=Fake NI Service Locator for old cDAQ-9188 firmware (answers 'NI System Web Server' lookup)
+After=network-online.target
+Wants=network-online.target
+Before=nidevldu.service
+
+[Service]
+Type=simple
+Environment=CHASSIS_IP=@CHASSIS_IP@ HOST_IP=@HOST_IP@
+ExecStartPre=/bin/sh -c 'iptables -t nat -C OUTPUT -p tcp -d $CHASSIS_IP --dport 3580 -m mark ! --mark 0x77 -j DNAT --to-destination $HOST_IP:3581 2>/dev/null || iptables -t nat -A OUTPUT -p tcp -d $CHASSIS_IP --dport 3580 -m mark ! --mark 0x77 -j DNAT --to-destination $HOST_IP:3581'
+ExecStart=/usr/bin/python3 /opt/cdaq/svcloc_proxy.py ${CHASSIS_IP} 3581
+ExecStopPost=/bin/sh -c 'iptables -t nat -D OUTPUT -p tcp -d $CHASSIS_IP --dport 3580 -m mark ! --mark 0x77 -j DNAT --to-destination $HOST_IP:3581 || true'
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

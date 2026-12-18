@@ -1,0 +1,13 @@
+[Unit]
+Description=Add and reserve the cDAQ-9188 in NI-DAQmx
+After=cdaq-svcproxy.service nidevldu.service nimxssvr.service network-online.target
+Wants=network-online.target
+Requires=cdaq-svcproxy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/cdaq/venv/bin/python /opt/cdaq/cdaq_reserve.py @CHASSIS_IP@
+
+[Install]
+WantedBy=multi-user.target
