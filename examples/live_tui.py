@@ -5,13 +5,18 @@ Each module gets its own continuous hardware-timed task (modules may run at diff
 Per channel it shows: last value, mean / RMS / std over the last display window, running min/max,
 a bar for the value inside the +-range, and a sparkline of recent window means.
 
+A 9219 channel given with --pt100 is read as a 4-wire PT100 and shown in °C instead of volts.
+Digital modules (NI 9482 relays, NI 9401 DIO) have no analog inputs and are listed only by name.
+
 Usage:  /opt/cdaq/venv/bin/python live_tui.py [--rate 9222=1000] [--rate 9219=50] [--range 10] [--fps 10]
+                                              [--pt100 ai0]
 Keys:   q quit   p pause/resume display   r reset min/max   space clear history
 """
 import argparse, collections, curses, locale, time
 import numpy as np
 import nidaqmx
-from nidaqmx.constants import AcquisitionType
+from nidaqmx.constants import (AcquisitionType, ExcitationSource, ResistanceConfiguration,
+                               RTDType)
 from nidaqmx.errors import DaqError
 from nidaqmx.stream_readers import AnalogMultiChannelReader
 from nidaqmx.system import System
@@ -19,12 +24,17 @@ from nidaqmx.system import System
 DEFAULT_RATES = {"NI 9222": 1000.0, "NI 9219": 50.0}  # S/s per channel
 SPARK = " ▁▂▃▄▅▆▇█"
 HIST = 200
+PT100_BAR = 100.0  # °C at the end of the bar
 
 
 class Module:
-    def __init__(self, dev, rate, vrange):
+    def __init__(self, dev, rate, vrange, pt100=()):
         self.name, self.ptype = dev.name, dev.product_type
         self.chans = list(dev.ai_physical_chans.channel_names)
+        # channels read as PT100 (only on the 9219)
+        self.rtd = [self.ptype == "NI 9219" and ch.split("/")[-1] in pt100 for ch in self.chans]
+        self.units = ["°C" if r else "V" for r in self.rtd]
+        self.brange = [PT100_BAR if r else vrange for r in self.rtd]
         self.rate, self.vrange = rate, vrange
         self.task = None
         self.error = ""
@@ -41,8 +51,15 @@ class Module:
         self.stop()
         t = nidaqmx.Task()
         try:
-            for ch in self.chans:
-                t.ai_channels.add_ai_voltage_chan(ch, min_val=-self.vrange, max_val=self.vrange)
+            for ch, rtd in zip(self.chans, self.rtd):
+                if rtd:
+                    # (no ADC timing mode here: on the 9219 it must be the same for every channel of a task)
+                    t.ai_channels.add_ai_rtd_chan(
+                        ch, min_val=-50, max_val=400, rtd_type=RTDType.PT_3851,
+                        resistance_config=ResistanceConfiguration.FOUR_WIRE,
+                        current_excit_source=ExcitationSource.INTERNAL, current_excit_val=0.0005)
+                else:
+                    t.ai_channels.add_ai_voltage_chan(ch, min_val=-self.vrange, max_val=self.vrange)
             # buffer = 5 s of data so display hiccups never overflow
             t.timing.cfg_samp_clk_timing(self.rate, sample_mode=AcquisitionType.CONTINUOUS,
                                          samps_per_chan=max(int(self.rate * 5), 100))
@@ -124,17 +141,18 @@ def main(scr, args):
         rates[k if k.startswith("NI ") else f"NI {k}"] = float(v)
 
     chassis = None
-    mods = []
+    mods, others = [], []
     for d in System.local().devices:
         if d.product_type.startswith("cDAQ"):
             chassis = d
             continue
         try:
             if not list(d.ai_physical_chans.channel_names):
+                others.append(f"Mod{d.name.rsplit('Mod', 1)[-1]} {d.product_type}")
                 continue
         except DaqError:
             continue
-        mods.append(Module(d, rates.get(d.product_type, 100.0), args.range))
+        mods.append(Module(d, rates.get(d.product_type, 100.0), args.range, set(args.pt100)))
     if not mods:
         raise SystemExit("No modules with AI channels found (is the chassis reserved?)")
 
@@ -194,7 +212,7 @@ def main(scr, args):
 
             # --- draw ---
             if not paused:
-                draw(scr, chassis, mods, win, time.time() - t0)
+                draw(scr, chassis, mods, win, time.time() - t0, others)
             else:
                 h, w = scr.getmaxyx()
                 try:
@@ -209,7 +227,7 @@ def main(scr, args):
             m.stop()
 
 
-def draw(scr, chassis, mods, win, elapsed):
+def draw(scr, chassis, mods, win, elapsed, others=()):
     scr.erase()
     H, W = scr.getmaxyx()
 
@@ -224,7 +242,7 @@ def draw(scr, chassis, mods, win, elapsed):
     put(0, 0, title.ljust(W - 1), curses.A_REVERSE | curses.A_BOLD)
     put(0, max(0, W - 24), f" up {int(elapsed)//60:02d}:{int(elapsed)%60:02d} ", curses.A_REVERSE)
 
-    fixed = 6 + 10 * 6 + 7  # name + 6 number cols + spacing
+    fixed = 9 + 10 * 6 + 7  # name + unit + 6 number cols + spacing
     rest = max(0, W - fixed - 2)
     bw = max(0, min(31, rest // 2)) | 1  # odd width so zero sits in the middle
     sw = max(0, rest - bw - 2)
@@ -238,7 +256,7 @@ def draw(scr, chassis, mods, win, elapsed):
         if m.error:
             put(y, 2, m.error, curses.color_pair(3))
             y += 1
-        hdr = f"{'ch':<5} {'last V':>10} {'mean':>10} {'rms':>10} {'std':>10} {'min':>10} {'max':>10}  "
+        hdr = f"{'ch':<5} {'':<2} {'last':>10} {'mean':>10} {'rms':>10} {'std':>10} {'min':>10} {'max':>10}  "
         put(y, 0, hdr + "bar".center(bw) + "  " + "trend (window means)"[:sw], curses.A_DIM)
         y += 1
         d = win[m.name]
@@ -250,17 +268,20 @@ def draw(scr, chassis, mods, win, elapsed):
             else:
                 last = mean = rms = std = np.nan
             label = ch.split("/")[-1]
-            line = (f"{label:<5} {fmt(last)} {fmt(mean)} {fmt(rms)} {fmt(std)} "
+            line = (f"{label:<5} {m.units[i]:<2} {fmt(last)} {fmt(mean)} {fmt(rms)} {fmt(std)} "
                     f"{fmt(m.vmin[i])} {fmt(m.vmax[i])}  ")
             put(y, 0, line)
             x = len(line)
             if bw and np.isfinite(last):
-                clip = abs(last) >= 0.98 * m.vrange
-                put(y, x, bar(last, m.vrange, bw), curses.color_pair(3 if clip else 2))
+                clip = abs(last) >= 0.98 * m.brange[i]
+                put(y, x, bar(last, m.brange[i], bw), curses.color_pair(3 if clip else 2))
             if sw:
                 put(y, x + bw + 2, sparkline(m.hist[i], sw), curses.color_pair(4))
             y += 1
         y += 1
+
+    if others:
+        put(y, 0, "no analog inputs: " + ",  ".join(others), curses.A_DIM)
 
     put(H - 1, 0, " q quit   p pause   r reset min/max   space clear trend ".ljust(W - 1), curses.A_REVERSE)
     scr.refresh()
@@ -272,6 +293,8 @@ if __name__ == "__main__":
                     help="per-module sample rate, e.g. --rate 9222=5000 (defaults: 9222=1000, 9219=50)")
     ap.add_argument("--range", type=float, default=10.0, help="input range ± volts (default 10)")
     ap.add_argument("--fps", type=float, default=10.0, help="display refresh rate (default 10)")
+    ap.add_argument("--pt100", action="append", default=[], metavar="CHAN",
+                    help="read this NI 9219 channel as a 4-wire PT100 in °C, e.g. --pt100 ai0 (repeatable)")
     args = ap.parse_args()
     locale.setlocale(locale.LC_ALL, "")
     curses.wrapper(main, args)

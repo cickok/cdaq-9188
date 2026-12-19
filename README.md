@@ -7,8 +7,8 @@ NI does not list the cDAQ-9188 as supported on Linux. The Linux driver does cont
 and three small workarounds make it work. Once set up, the chassis behaves like any other DAQmx device:
 you write ordinary `nidaqmx` Python code.
 
-> **Unofficial.** NI does not support this. Analog voltage input has been tested (see [Tested](#tested));
-> other features may or may not work.
+> **Unofficial.** NI does not support this. Analog voltage input, PT100 (RTD) input, digital input,
+> hardware-timed digital input and counters have been tested (see [Tested](#tested)); other features may or may not work.
 
 ## Requirements
 
@@ -97,11 +97,19 @@ several modules at once, and NumPy readers.
 | [`examples/list_devices.py`](examples/list_devices.py) | Lists the chassis, its modules and their channels |
 | [`examples/read_once.py`](examples/read_once.py) | One-second finite read from every module; prints statistics per channel |
 | [`examples/stream.py`](examples/stream.py) | Continuous streaming, NI 9222 at 100 kS/s/ch together with NI 9219 at 50 S/s/ch |
-| [`examples/live_tui.py`](examples/live_tui.py) | Live terminal display of every analog input (values, min/max, bar, trend) |
+| [`examples/live_tui.py`](examples/live_tui.py) | Live terminal display of every analog input (values, min/max, bar, trend); `--pt100 ai0` shows a 9219 channel in °C |
+| [`examples/pt100.py`](examples/pt100.py) | 4-wire PT100 on the NI 9219: temperature + resistance, open-sensor detection, CSV logging |
+| [`examples/relays.py`](examples/relays.py) | NI 9482 relays: show state, switch, pulse, wiring test. Contains a small `Relays` class to copy |
+| [`examples/dio.py`](examples/dio.py) | NI 9401 digital lines: read, write, hardware-timed edge watch, loopback test, blink |
+| [`examples/counter.py`](examples/counter.py) | Chassis counters on NI 9401 lines: edge counting, frequency, PWM output, self-test |
+| [`examples/thermostat.py`](examples/thermostat.py) | Everything together: PT100 → on/off control of a heater relay, enable input and status output on the 9401, alarm relay |
 
 ```bash
 /opt/cdaq/venv/bin/python examples/live_tui.py                   # q quits
-/opt/cdaq/venv/bin/python examples/live_tui.py --rate 9222=5000
+/opt/cdaq/venv/bin/python examples/live_tui.py --rate 9222=5000 --pt100 ai0
+/opt/cdaq/venv/bin/python examples/pt100.py --chan ai0 --csv temp.csv
+/opt/cdaq/venv/bin/python examples/relays.py 0=on               # relay 0 closes
+/opt/cdaq/venv/bin/python examples/dio.py watch                  # every edge on the 9401, timestamped
 ```
 
 ## Finding the chassis
@@ -114,6 +122,31 @@ python3 tools/find_chassis.py          # mDNS browse, no root and no extra packa
 
 You can also watch for the chassis' announcement after power-on with
 `sudo tcpdump -ni <iface> udp port 5353`.
+
+## Configuring the chassis (IP address, DHCP, hostname)
+
+The chassis' own configuration web page (`http://<chassis>/`) needs Microsoft Silverlight, which no current browser
+runs. `tools/chassis_config.py` replaces it in the terminal:
+
+```bash
+python3 tools/chassis_config.py                       # TUI, default address 192.168.21.2
+python3 tools/chassis_config.py --target 169.254.5.7  # another address
+python3 tools/chassis_config.py --show                # print the settings and exit
+```
+
+It shows product, serial number, MAC address, firmware, link speed and the modules. You can change the hostname,
+the comment and the network settings: **Static** (IP address, subnet mask, gateway, DNS server), **DHCP or link-local**,
+**DHCP only** or **Link-local only**. Then you can restart the chassis. After a restart it finds the chassis again with
+mDNS and shows its new address. `d` lists all NI devices on the network.
+
+The tool uses NI System Configuration (`libnisyscfg.so`, installed with NI-DAQmx) at `http://<ip>:80`, the same
+interface NI MAX uses. It needs no root and no extra packages, and it doesn't use `cdaq-svcproxy`, so it reaches
+the chassis at any address.
+
+After you change the chassis' address, rerun `sudo CHASSIS_IP=<new ip> ./setup.sh`: the proxy rule and the boot-time
+reservation use a fixed address. With DHCP, reserve an address for the chassis' MAC address in the DHCP server.
+On a direct cable there is no DHCP server: **DHCP or link-local** falls back to a 169.254.x.x address, and
+**DHCP only** leaves the chassis unreachable.
 
 ## Troubleshooting
 
@@ -133,10 +166,19 @@ Only one computer can reserve the chassis at a time. The last one to reserve it 
 ## Tested
 
 - Ubuntu 24.04 LTS, kernel 7.0 (the 24.04.5 installer's kernel) and 6.8, NI-DAQmx 2026 Q4, `nidaqmx` 1.7.0.
-- cDAQ-9188 with original firmware, NI 9222 (slot 1) and NI 9219 (slot 2).
+- cDAQ-9188 with original firmware, NI 9222 (slot 1), NI 9219 (slot 2), NI 9482 (slot 3), NI 9401 (slot 4).
 - Finite reads on both modules. Continuous streaming of 4 ch × 100 kS/s (NI 9222) together with 4 ch × 50 S/s
   (NI 9219), with no errors.
-- **Not tested:** 9219 thermocouple, RTD and bridge modes, triggering, analog/digital output, other C Series modules.
+- NI 9219 4-wire PT100 (RTD mode, 500 µA excitation) and 2/4-wire resistance, continuous at 10 S/s.
+- NI 9401: static digital input, hardware-timed digital input (10 kS/s, whole port), counter edge counting and
+  frequency measurement (no signal connected, so only the "no edges" / timeout paths).
+- NI 9482: all four relays switched (cycle, set, pulse) and read back.
+- NI 9401 outputs: static DO write, blink, loopback DO→DI (run without wires). Counter PWM output (duty changed
+  while running) and counter self-test over the internal route: 1 kHz generated, 1000.00 Hz measured.
+- `thermostat.py` with all modules at once (heater relay on/off, outputs switched off at exit).
+- Without wiring, nothing checked that a relay contact really closes or that a 9401 line really goes high.
+  To check that, run `examples/dio.py loopback` and `examples/counter.py selftest --wire` with wires connected.
+- **Not tested:** 9219 thermocouple and bridge modes, triggering, analog output, other C Series modules.
   Reports and fixes are welcome.
 
 ## Uninstall
