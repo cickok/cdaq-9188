@@ -22,7 +22,7 @@ you write ordinary `nidaqmx` Python code.
 ## Install
 
 ```bash
-git clone <this repo> && cd cdaq9188-linux
+git clone https://github.com/cickok/cdaq-9188 && cd cdaq9188-linux
 sudo CHASSIS_IP=192.168.21.2 ./setup.sh
 sudo reboot
 ```
